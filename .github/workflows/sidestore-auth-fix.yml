@@ -1,0 +1,75 @@
+name: Build SideStore with test authentication patch
+
+on:
+  push:
+    branches:
+      - sidestore-auth-fix
+    paths:
+      - '.github/workflows/sidestore-auth-fix.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sidestore-auth-fix
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Checkout pinned official SideStore source
+        uses: actions/checkout@v4
+        with:
+          repository: SideStore/SideStore
+          ref: cd260851ae99bf1fc946b123db24e89c8cd21dc6
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Pin reviewed SideSign patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C Dependencies/SideSign rev-parse HEAD)" = "752d1ef602aa792a432ffa1e71646dc1ecf7363c"
+          git -C Dependencies/SideSign fetch --depth=1 https://github.com/wtfdelphia/SideSign.git 859ba4755d174dda73be3c93c1fde63621c851d4
+          git -C Dependencies/SideSign checkout --detach 859ba4755d174dda73be3c93c1fde63621c851d4
+          test "$(git -C Dependencies/SideSign rev-parse HEAD)" = "859ba4755d174dda73be3c93c1fde63621c851d4"
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: '27.2'
+
+      - name: Install packaging tools
+        run: brew install ldid xcbeautify
+
+      - name: Build and package IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          NSUnbufferedIO=YES make build 2>&1 | xcbeautify --renderer github-actions
+          make fakesign
+          make ipa
+          test -s SideStore.ipa
+          unzip -tq SideStore.ipa
+          mkdir -p output
+          mv SideStore.ipa output/SideStore-Fixed.ipa
+          (
+            cd output
+            shasum -a 256 SideStore-Fixed.ipa > SHA256.txt
+          )
+          printf '%s\n' 'Experimental, unofficial build; login on an iPhone has not been verified.' 'SideStore: cd260851ae99bf1fc946b123db24e89c8cd21dc6' 'SideSign: 859ba4755d174dda73be3c93c1fde63621c851d4' > output/SOURCES.txt
+
+      - name: Upload IPA and provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: SideStore-Fixed
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Run SideSign unit tests
+        shell: bash
+        run: swift test --package-path Dependencies/SideSign
